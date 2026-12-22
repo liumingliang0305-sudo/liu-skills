@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canvas Explain — Portable Dual-Mode Shell</title>
+  <style>
+    /*
+     * Dual-Mode Portable Theme Tokens
+     * 1. NEVER declare/override host tokens (--background, --foreground, --card, --card-border, etc.) on :root.
+     * 2. Define private fallback tokens (--ce-fb-*) for standalone browsers / third-party iframes / offline viewing.
+     * 3. Resolve semantic UI tokens via var(--host-token, var(--ce-fb-*)) on body.
+     */
+    :root {
+      --ce-fb-page: #0b0e14;
+      --ce-fb-surface: #121620;
+      --ce-fb-card: #1a2130;
+      --ce-fb-fg: #e6edf3;
+      --ce-fb-muted: #94a3b8;
+      --ce-fb-border: #2a3448;
+      --ce-fb-hover: #212a3d;
+      --ce-fb-primary: #60a5fa;
+      --ce-fb-primary-fg: #0b1220;
+      --ce-fb-c1: #60a5fa;
+      --ce-fb-c2: #2dd4bf;
+      --ce-fb-c3: #fbbf24;
+      --ce-fb-c4: #a78bfa;
+      --ce-fb-success: #4ade80;
+      --ce-fb-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    @media (prefers-color-scheme: light) {
+      :root:not([data-ce-theme="dark"]) {
+        --ce-fb-page: #f1f5f9;
+        --ce-fb-surface: #ffffff;
+        --ce-fb-card: #ffffff;
+        --ce-fb-fg: #0f172a;
+        --ce-fb-muted: #475569;
+        --ce-fb-border: #cbd5e1;
+        --ce-fb-hover: #f1f5f9;
+        --ce-fb-primary: #2563eb;
+        --ce-fb-primary-fg: #ffffff;
+        --ce-fb-c1: #2563eb;
+        --ce-fb-c2: #0d9488;
+        --ce-fb-c3: #d97706;
+        --ce-fb-c4: #7c3aed;
+        --ce-fb-success: #16a34a;
+        --ce-fb-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+      }
+    }
+
+    :root[data-ce-theme="light"] {
+      color-scheme: light;
+      --ce-fb-page: #f1f5f9;
+      --ce-fb-surface: #ffffff;
+      --ce-fb-card: #ffffff;
+      --ce-fb-fg: #0f172a;
+      --ce-fb-muted: #475569;
+      --ce-fb-border: #cbd5e1;
+      --ce-fb-hover: #f1f5f9;
+      --ce-fb-primary: #2563eb;
+      --ce-fb-primary-fg: #ffffff;
+      --ce-fb-c1: #2563eb;
+      --ce-fb-c2: #0d9488;
+      --ce-fb-c3: #d97706;
+      --ce-fb-c4: #7c3aed;
+      --ce-fb-success: #16a34a;
+      --ce-fb-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    :root[data-ce-theme="dark"] {
+      color-scheme: dark;
+      --ce-fb-page: #0b0e14;
+      --ce-fb-surface: #121620;
+      --ce-fb-card: #1a2130;
+      --ce-fb-fg: #e6edf3;
+      --ce-fb-muted: #94a3b8;
+      --ce-fb-border: #2a3448;
+      --ce-fb-hover: #212a3d;
+      --ce-fb-primary: #60a5fa;
+      --ce-fb-primary-fg: #0b1220;
+      --ce-fb-c1: #60a5fa;
+      --ce-fb-c2: #2dd4bf;
+      --ce-fb-c3: #fbbf24;
+      --ce-fb-c4: #a78bfa;
+      --ce-fb-success: #4ade80;
+      --ce-fb-shadow: 0 10px 32px rgba(0, 0, 0, 0.35);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    body {
+      --ce-fg: var(--foreground, var(--ce-fb-fg));
+      --ce-muted: var(--muted-foreground, var(--ce-fb-muted));
+      --ce-surface: var(--card, var(--ce-fb-card));
+      --ce-border: var(--card-border, var(--border, var(--ce-fb-border)));
+      --ce-hover: var(--secondary, var(--ce-fb-hover));
+      --ce-primary: var(--primary, var(--ce-fb-primary));
+      --ce-primary-fg: var(--primary-foreground, var(--ce-fb-primary-fg));
+
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      color: var(--ce-fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    /* Standalone browser / third-party iframe layout (never uses 100vh/height:100%) */
+    :root[data-ce-host="standalone"]:not([data-ce-theme]) {
+      color-scheme: light dark;
+    }
+
+    :root[data-ce-host="standalone"] body {
+      background: var(--ce-fb-page);
+      padding: 20px 16px;
+    }
+
+    .ce-shell {
+      width: 100%;
+      max-width: 100%;
+      padding: 6px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-x: clip;
+    }
+
+    :root[data-ce-host="standalone"] .ce-shell {
+      max-width: min(1020px, 100%);
+      margin: 0 auto;
+      padding: 14px 18px;
+      background: var(--ce-fb-surface);
+      border: 1px solid var(--ce-fb-border);
+      border-radius: 12px;
+      box-shadow: var(--ce-fb-shadow);
+    }
+
+    /* Top Control Bar */
+    .ce-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--ce-border);
+      font-size: 12px;
+    }
+
+    .ce-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .ce-title {
+      font-weight: 600;
+      color: var(--ce-fg);
+      letter-spacing: -0.01em;
+      margin-right: 4px;
+    }
+
+    .ce-btn {
+      appearance: none;
+      -webkit-appearance: none;
+      margin: 0;
+      padding: 4px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--ce-border);
+      background: transparent;
+      color: var(--ce-fg);
+      font: inherit;
+      font-size: 12px;
+      line-height: 1.25;
+      cursor: pointer;
+    }
+
+    :root[data-ce-ready="1"] .ce-btn,
+    :root[data-ce-ready="1"] .ce-pill {
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }
+
+    .ce-btn:hover {
+      background: var(--ce-hover);
+    }
+
+    .ce-btn:focus-visible {
+      outline: 2px solid var(--ce-primary);
+      outline-offset: 1px;
+    }
+
+    .ce-btn-icon {
+      padding: 4px 8px;
+      min-width: 28px;
+    }
+
+    .ce-btn-play {
+      min-width: 52px;
+      font-weight: 500;
+    }
+
+    .ce-pills {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-right: 2px;
+    }
+
+    .ce-pill {
+      appearance: none;
+      -webkit-appearance: none;
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 9999px;
+      border: 1px solid var(--ce-border);
+      background: transparent;
+      color: var(--ce-muted);
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .ce-pill:hover {
+      border-color: var(--ce-primary);
+      color: var(--ce-fg);
+    }
+
+    .ce-standalone-only {
+      display: none;
+    }
+
+    :root[data-ce-host="standalone"] .ce-standalone-only {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Canvas Wrapper */
+    .ce-canvas-wrap {
+      width: 100%;
+      max-width: 100%;
+      min-width: 0;
+      position: relative;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
+      scrollbar-color: var(--ce-border) transparent;
+    }
+
+    .ce-canvas {
+      display: block;
+      cursor: pointer;
+    }
+
+    /* Bottom Narration Bar */
+    .ce-footer {
+      padding-top: 8px;
+      border-top: 1px solid var(--ce-border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 12px;
+      min-height: 44px;
+      min-width: 0;
+    }
+
+    .ce-narration {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .ce-badge {
+      flex-shrink: 0;
+      padding: 2px 8px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+
+    .ce-narration-text {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .ce-narration-title {
+      font-weight: 600;
+      color: var(--ce-fg);
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+
+    .ce-narration-desc {
+      color: var(--ce-muted);
+      line-height: 1.45;
+      margin-top: 2px;
+      overflow-wrap: anywhere;
+    }
+
+    .ce-hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="ce-shell">
+    <!-- Top Control Bar -->
+    <div class="ce-header">
+      <div class="ce-group">
+        <span class="ce-title" id="diagram-title">图解标题</span>
+        <div class="ce-group" id="scene-buttons"></div>
+      </div>
+      <div class="ce-group">
+        <div class="ce-pills" id="step-pills"></div>
+        <button id="btn-prev" type="button" class="ce-btn ce-btn-icon" title="上一步" aria-label="上一步">‹</button>
+        <button id="btn-play" type="button" class="ce-btn ce-btn-play">暂停</button>
+        <button id="btn-next" type="button" class="ce-btn ce-btn-icon" title="下一步" aria-label="下一步">›</button>
+        <button id="btn-theme" type="button" class="ce-btn ce-btn-icon ce-standalone-only" title="切换明暗主题" aria-label="切换明暗主题">☀</button>
+      </div>
+    </div>
+
+    <!-- Canvas Stage -->
+    <div id="canvas-wrap" class="ce-canvas-wrap">
+      <canvas id="diagram" class="ce-canvas"></canvas>
+    </div>
+
+    <!-- Bottom Narration Bar -->
+    <div class="ce-footer">
+      <div class="ce-narration">
+        <span id="narration-badge" class="ce-badge"></span>
+        <div class="ce-narration-text">
+          <div id="narration-title" class="ce-narration-title"></div>
+          <div id="narration-desc" class="ce-narration-desc"></div>
+        </div>
+      </div>
+      <button id="btn-clear-focus" type="button" class="ce-btn ce-hidden">返回流程</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+
+      // Reliable CSS color resolver (handles hex, rgb, hsl, oklch, CSS vars)
+      const probeCanvas = document.createElement("canvas");
+      probeCanvas.width = 1;
+      probeCanvas.height = 1;
+      const probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true });
+
+      function colorToRgb(colorStr) {
+        if (!colorStr || !probeCtx) return null;
+        probeCtx.clearRect(0, 0, 1, 1);
+        probeCtx.fillStyle = "rgba(0, 0, 0, 0)";
+        probeCtx.fillStyle = colorStr;
+        probeCtx.fillRect(0, 0, 1, 1);
+        const [r, g, b, a] = probeCtx.getImageData(0, 0, 1, 1).data;
+        return a === 0 ? null : [r, g, b];
+      }
+
+      function withAlpha(colorStr, alpha) {
+        const rgb = colorToRgb(colorStr);
+        return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : colorStr;
+      }
+
+      function readCssVar(name, fallback) {
+        const val = getComputedStyle(root).getPropertyValue(name).trim();
+        return val || fallback;
+      }
+
+      function detectHostMode() {
+        const cs = getComputedStyle(root);
+        const hasHostTokens = Boolean(
+          cs.getPropertyValue("--foreground").trim() ||
+          cs.getPropertyValue("--background").trim()
+        );
+        const nextHost = hasHostTokens ? "embedded" : "standalone";
+        if (root.dataset.ceHost !== nextHost) {
+          root.dataset.ceHost = nextHost;
+        }
+        if (hasHostTokens && root.dataset.ceTheme) {
+          delete root.dataset.ceTheme;
+        }
+        return hasHostTokens;
+      }
+
+      function isLightTheme() {
+        if (root.dataset.ceHost === "standalone") {
+          if (root.dataset.ceTheme === "light") return true;
+          if (root.dataset.ceTheme === "dark") return false;
+          return Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+        }
+        if (root.classList.contains("light")) return true;
+        if (root.classList.contains("dark")) return false;
+        const bgRgb = colorToRgb(readCssVar("--background", ""));
+        if (bgRgb) {
+          const lum = 0.299 * bgRgb[0] + 0.587 * bgRgb[1] + 0.114 * bgRgb[2];
+          return lum > 140;
+        }
+        return Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches);
+      }
+
+      function getPalette() {
+        const light = isLightTheme();
+        const standalone = root.dataset.ceHost === "standalone";
+        const hostBg = readCssVar("--background", "");
+        const opaqueHostBg = colorToRgb(hostBg) ? hostBg : (light ? "#ffffff" : "#0f1117");
+        return {
+          light,
+          standalone,
+          fg: readCssVar("--foreground", light ? "#0f172a" : "#e6edf3"),
+          muted: readCssVar("--muted-foreground", light ? "#475569" : "#94a3b8"),
+          cardBg: readCssVar("--card", light ? "#ffffff" : "#1a2130"),
+          cardBgDim: light ? "rgba(248, 250, 252, 0.90)" : "rgba(26, 33, 48, 0.52)",
+          cardBorder: readCssVar("--card-border", readCssVar("--border", light ? "#cbd5e1" : "#2a3448")),
+          pillBg: standalone ? (light ? "#ffffff" : "#121620") : opaqueHostBg,
+          primary: readCssVar("--primary", light ? "#2563eb" : "#60a5fa"),
+          primaryFg: readCssVar("--primary-foreground", light ? "#ffffff" : "#0b1220"),
+          c1: readCssVar("--chart-1", light ? "#2563eb" : "#60a5fa"),
+          c2: readCssVar("--chart-2", light ? "#0d9488" : "#2dd4bf"),
+          c3: readCssVar("--chart-3", light ? "#d97706" : "#fbbf24"),
+          c4: readCssVar("--chart-4", light ? "#7c3aed" : "#a78bfa"),
+          success: readCssVar("--success", light ? "#16a34a" : "#4ade80"),
+          edgeIdle: light ? "rgba(148, 163, 184, 0.42)" : "rgba(100, 116, 139, 0.30)"
+        };
+      }
+
+      // Sync theme toggle button icon (visible only in standalone mode)
+      const btnTheme = document.getElementById("btn-theme");
+      function syncThemeButton(pal) {
+        if (!btnTheme) return;
+        btnTheme.textContent = pal.light ? "☾" : "☀";
+        btnTheme.title = pal.light ? "切换深色模式" : "切换浅色模式";
+      }
+
+      if (btnTheme) {
+        btnTheme.addEventListener("click", () => {
+          root.dataset.ceTheme = isLightTheme() ? "dark" : "light";
+          onEnvironmentChange();
+        });
+      }
+
+      // Responsive canvas sizing with mobile legibility floor
+      const LOGICAL_W = 880;
+      const LOGICAL_H = 316;
+      const wrap = document.getElementById("canvas-wrap");
+      const canvas = document.getElementById("diagram");
+      let scale = 1;
+
+      function resizeCanvas() {
+        const containerW = Math.max(280, wrap.clientWidth);
+        const displayW = Math.max(containerW, Math.min(LOGICAL_W, 560));
+        scale = displayW / LOGICAL_W;
+        const cssH = Math.round(LOGICAL_H * scale);
+        const dpr = window.devicePixelRatio || 1;
+        canvas.style.width = displayW + "px";
+        canvas.style.height = cssH + "px";
+        canvas.width = Math.round(displayW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+      }
+
+      function onEnvironmentChange() {
+        detectHostMode();
+        resizeCanvas();
+        const pal = getPalette();
+        syncThemeButton(pal);
+        // Call syncUI() / redraw here
+      }
+
+      // Observe host theme injection, Antigravity themechange, and OS theme switches
+      window.addEventListener("themechange", onEnvironmentChange);
+      const moRoot = new MutationObserver(onEnvironmentChange);
+      moRoot.observe(root, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
+      const moHead = new MutationObserver(onEnvironmentChange);
+      moHead.observe(document.head, { childList: true });
+      const mqLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+      if (mqLight && mqLight.addEventListener) {
+        mqLight.addEventListener("change", onEnvironmentChange);
+      }
+      new ResizeObserver(() => resizeCanvas()).observe(wrap);
+
+      // Run synchronously at startup to eliminate standalone flash
+      onEnvironmentChange();
+      requestAnimationFrame(() => { root.dataset.ceReady = "1"; });
+
+      // NOTE: In syncUI(), always assign resolved colors (pal.cardBorder / pal.muted / withAlpha(pal.primary, 0.14))
+      // or safe local vars (var(--ce-border) / var(--ce-muted)), NEVER bare var(--card-border) / var(--muted-foreground).
+      void FONT_STACK;
+      void withAlpha;
+    })();
+  </script>
+</body>
+</html>
