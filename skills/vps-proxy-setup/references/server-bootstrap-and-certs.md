@@ -1,15 +1,29 @@
 # 新 VPS 初始化、二进制安装、Let's Encrypt IP 证书与排障速查
 
-## 1. 本地 SSH 免密配置
-推荐复用已有 ed25519 公钥（如 `~/.ssh/vps_ed25519.pub`），在 `~/.ssh/config` 新增：
-```sshconfig
-Host <alias>
-    HostName <VPS_IP>
-    Port 22
-    User root
-    IdentityFile ~/.ssh/vps_ed25519
-    IdentitiesOnly yes
-```
+## 1. 本地 SSH 免密配置与引导
+
+当用户仅给出新机 IP（及可选端口/用户）时，按本机实际情况灵活打通免密登录：
+
+1. **检查与选钥**：查看 `~/.ssh/` 现有公钥与 `~/.ssh/config` 命名习惯（**严禁读取或打印私钥内容**）。优先沿用已有 ed25519 密钥（如 `~/.ssh/vps_ed25519` 或 `~/.ssh/id_ed25519`）；若本机尚无合适密钥或用户希望单独隔离，则先生成一把：
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/<key_name> -C "<alias>" -N ""
+   ```
+2. **写入 `~/.ssh/config` 别名**（按实际端口与用户填写，避免覆盖已有条目）：
+   ```sshconfig
+   Host <alias>
+       HostName <VPS_IP>
+       Port <SSH_PORT>
+       User <SSH_USER>
+       IdentityFile ~/.ssh/<key_name>
+       IdentitiesOnly yes
+   ```
+3. **试探与引导授权**：
+   - 先执行 `ssh -o BatchMode=yes -o ConnectTimeout=5 <alias> true` 试探是否已免密连通。
+   - 若返回 `Permission denied`，给出按实际公钥、端口（22 端口可省去 `-p`）、用户和 IP 拼好的命令，请用户在本机终端执行一次输入密码推送公钥：
+     ```bash
+     ssh-copy-id -i ~/.ssh/<key_name>.pub -p <SSH_PORT> <SSH_USER>@<VPS_IP>
+     ```
+   - 如用户偏好在云厂商面板粘贴公钥，直接输出对应 `.pub` 公钥内容即可；用户确认完成后再次非交互验证 `ssh -o BatchMode=yes <alias> "uname -a"` 即可进入后续部署。
 
 ---
 

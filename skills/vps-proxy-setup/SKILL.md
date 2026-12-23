@@ -2,7 +2,7 @@
 name: vps-proxy-setup
 description: >-
   从零在一台新 Linux VPS 上搭建或深度优化高性能三节点代理订阅（Hysteria2 端口跳跃纯 BBR + VLESS Vision REALITY + VLESS XHTTP REALITY），并配齐零 DNS 泄露的 Clash Verge (Mihomo) 与 Shadowrocket 订阅、本地托管规则镜像、Linux fq/BBR 内核调优与 macOS Clash Verge 本地配置。
-  当用户提到新买/新拿到一台 VPS 要搭梯子/搭节点/做订阅、优化现有 VPS 代理速度/稳定性/YouTube 4K 卡顿、配置 Hysteria2 / VLESS REALITY / Clash Verge / Shadowrocket 订阅、或者排查代理丢包/断连/DNS 泄露时，必须优先使用本 skill。
+  当用户提到新买/新拿到一台 VPS 要配置免密登录并搭梯子/搭节点/做订阅、给出新机 IP 和端口要求搭建代理、优化现有 VPS 代理速度/稳定性/YouTube 4K 卡顿、配置 Hysteria2 / VLESS REALITY / Clash Verge / Shadowrocket 订阅、或者排查代理丢包/断连/DNS 泄露时，必须优先使用本 skill。
 ---
 
 # VPS 高性能三节点代理与订阅全栈搭建指南（vps-proxy-setup）
@@ -78,9 +78,11 @@ description: >-
 
 ## 三、标准执行流程（拿到一台新 VPS 时按序推进）
 
-### Step 1：探测新 VPS 与确认需求
-1. 确认用户提供的 **VPS IP、SSH 登录方式、节点显示名称（如 `XXVPS`）、是否自有域名、是否有其他自建 VPS IP 需要直连**（可读取 `~/.ssh/config` 已有 `HostName` 自动汇集，切勿读取私钥内容）。
-2. 若新机尚无免密 SSH，参考 [references/server-bootstrap-and-certs.md](./references/server-bootstrap-and-certs.md) 推送公钥并写入 `~/.ssh/config`。
+### Step 1：建立免密 SSH、探测新 VPS 与确认需求
+1. 从用户输入及本机 `~/.ssh/config` 梳理基础信息：**VPS IP、SSH 端口与用户、别名/节点名称、是否自有域名**，并自动汇集已有服务器的 `HostName` 用于直连防回环（切勿读取私钥内容）。
+2. **优先打通 SSH 免密登录**（详见 [references/server-bootstrap-and-certs.md](./references/server-bootstrap-and-certs.md)）：
+   - 先以 `BatchMode=yes` 非交互试探本机已有密钥能否免密登通；若已通，确认或补写 `~/.ssh/config` 别名后直接进入体检。
+   - 若尚未配置免密（如用户仅提供了 IP 和端口让直接搭建）：先检查本机已有公钥（优先复用用户惯用的 VPS 密钥或默认密钥，无可用密钥时生成一把 ed25519 密钥），写入 `~/.ssh/config` 别名，再按实际公钥路径、端口、用户和 IP 给出可直接执行的 `ssh-copy-id` 命令请用户在本地终端完成一次密码授权（也灵活配合用户习惯，如提供公钥供控制台粘贴或采用用户主动提供的认证方式）；待非交互 `ssh <alias>` 验通后立刻推进部署。
 3. SSH 只读体检新机：系统版本、CPU/内存、`ip -br addr`（确认网卡名、默认网关、有无公网 IPv6）、现有端口占用，并从 VPS 测试 Reality 伪装候选（`www.kernel.org` / `www.microsoft.com` / `www.nvidia.com` / `addons.mozilla.org`），挑选 **RTT < 2ms + TLS 1.3 + ALPN h2 + X25519MLKEM768** 的目标。
 4. **先探端口**：从本机直连探测新 VPS 的高位 UDP（如 `25678`、`35678`）与 `2053/tcp` 确认机房上游未拦截，再决定是否启用端口跳跃与 `2053` 端口。
 
