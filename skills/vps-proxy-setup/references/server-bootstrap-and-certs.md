@@ -153,7 +153,7 @@ nstat -az UdpInDatagrams UdpOutDatagrams UdpRcvbufErrors UdpSndbufErrors TcpOutS
 ss -uampn | grep -A1 hysteria | head -n 16
 
 # 4. 核对端口跳跃 nftables 命中计数
-nft list table ip <prefix>_hy2_hop
+nft list table ip vps<prefix>_hy2_hop
 
 # 5. 核对所有服务与定时器运行态 + 内存（journald 应 < 30MB）
 systemctl is-active <prefix>-net-tune <prefix>-hy2 <prefix>-xray nginx <prefix>-cert-renew.timer <prefix>-rules-update.timer

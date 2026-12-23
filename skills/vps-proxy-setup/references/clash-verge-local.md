@@ -43,6 +43,21 @@
 - 订阅已内置 `AND,((NETWORK,UDP),(DST-PORT,443)),REJECT` 将 YouTube 强制走 HY2 可靠 TCP 流（实测 4K 带宽从 `5 Mbps` 暴涨至 `120 Mbps`）。
 - macOS TUN 模式下 UDP `REJECT` 不回 ICMP，Chrome 首次访问新域名仍会做约 300ms 的 QUIC 竞速；在 Chrome 地址栏打开 `chrome://flags/#enable-quic` → 设为 **`Disabled`** 并重启浏览器，即可彻底消除这 300ms 探测延迟。
 
+### E. Clash Verge / Mihomo 内核版本兼容规范（多人共享订阅必看）
+
+不同设备上 Clash Verge 内置的 Mihomo 内核版本可能不一致（例如 Clash Verge `v2.4.7` 默认内置 `v1.19.21`，而新版已到 `v1.19.33+`）。若使用了高版本专属语法，旧客户端会在导入或切换订阅时直接报校验失败并回滚：
+
+| 配置项 | 最低 Mihomo 版本 | 典型报错 | 推荐兼容策略 |
+| :--- | :--- | :--- | :--- |
+| `hop-interval: "180-300"`（区间字符串） | `v1.19.22+` | `proxy 0: cannot parse 'hop-interval' as int: strconv.ParseInt: parsing "180-300": invalid syntax` | **统一改写为整数 `hop-interval: 240`**，所有版本通用且保持 4 分钟低抖动跳端口频率 |
+| `network: xhttp` + `xhttp-opts` | `v1.19.22+` | 节点解析失败 / 不支持 `xhttp` 传输层 | **通用 Clash 订阅默认省略 XHTTP 节点**，仅保留 `HY2` + `VLESS Vision REALITY` 双节点（服务端 `2053/tcp` 与 Shadowrocket 三节点不变）；确认全员 `>= v1.19.22` 时再加 `--clash-include-xhttp` |
+| `reality-opts.support-x25519mlkem768: true` | `v1.19.9+` | 旧版 Mihomo 忽略或报错 | 主流版本均已支持；仅极老内核需要移除该行 |
+
+**排查与升级指引**：
+- 在客户端打开「**设置 → Clash 设置 → Clash 内核**」确认当前版本号；
+- 如需使用完整三节点或区间 `hop-interval`，点击「Clash 内核」旁齿轮更新内核（或更新 Clash Verge 客户端）至 `v1.19.22+` 即可；
+- 如不方便要求其他使用者升级，直接运行 `render_stack.py`（默认即兼容模式：`hop-interval: 240` + HY2/Vision 双节点），保留原订阅链接原地更新即可。
+
 ---
 
 ## 3. 无损隔离验证命令（绝不打断用户当前代理！）

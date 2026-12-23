@@ -25,7 +25,7 @@ description: >-
 | :--- | :--- | :--- | :--- |
 | **主用** | `<名称> · HY2` | Hysteria2 (`UDP 20000-39999 → 443` 端口跳跃) | 纯 BBR 拥塞控制（不盲填 Brutal），高丢包链路吞吐最高（实测可达 TCP 2 倍） |
 | **高速主备** | `<名称> · VLESS Vision REALITY` | Xray `VLESS + raw TCP + xtls-rprx-vision + REALITY` (`443/tcp`) | XTLS 零拷贝直通（省 50%+ CPU），UDP 被限速时的最佳主力 TCP，Shadowrocket 兼容性极佳 |
-| **兜底备线** | `<名称> · VLESS REALITY XHTTP` | Xray `VLESS + xhttp (stream-one, h2) + REALITY` (`2053/tcp`) | 与 Vision 共用同一个 Xray 进程，零额外内存，极端网络环境兜底 |
+| **兜底备线** | `<名称> · VLESS REALITY XHTTP` | Xray `VLESS + xhttp (stream-one, h2) + REALITY` (`2053/tcp`) | 与 Vision 共用同一个 Xray 进程，零额外内存，Shadowrocket 默认包含；Clash 订阅默认省略以兼容旧版 Mihomo (`<= v1.19.21`)，新内核可按需开启 |
 
 - **故障转移组**：`type: fallback`，`interval: 30`、`timeout: 2000`、`expected-status: 204`、`lazy: false`（严禁设 `300s` 导致 5 分钟断网黑洞）。
 - **证书策略**：无域名优先申请 **Let's Encrypt 6 天短期 IP 证书**（`--preferred-profile shortlived`，HTTP-01 on `80/tcp`）+ `certbot` deploy-hook 自动 reload Nginx 并 `try-restart` HY2，实现全链路 `skip-cert-verify: false`；若有自有域名则改用常规 ACME 域名证书。
@@ -53,18 +53,22 @@ description: >-
      - HY2 服务端：`acl: inline: ["reject(all, udp/443)"]`
      - Xray 服务端：`routing` 拦截 `network: udp, port: "443"` → `block`
 
-3. **Hysteria2 端口跳跃间隔用 `180-300s`，默认纯 BBR 不盲开 Brutal**
+3. **Hysteria2 端口跳跃间隔默认用整数 `240`（兼容全部 Mihomo 内核），默认纯 BBR 不盲开 Brutal**
    - 除非用户明确知道并固定使用某条恒定带宽宽带，否则服务端设 `ignoreClientBandwidth: true`、客户端不写 `up`/`down`，走纯 QUIC BBR（切 Wi-Fi / 5G 永不自残丢包）。
-   - `hop-interval` 设 **`"180-300"`**（3~5 分钟）。实测 `"20-40"` 太频繁，看 4K 拖进度条容易撞上路径迁移抖动 `+260ms`。
-   - 端口跳跃使用独立 nftables 表 `table ip <prefix>_hop`（`dnat to <ip>:443` + `counter`），不污染 UFW 规则且重载不丢。**写入订阅前必须先从本机实测高端口 UDP 和 XHTTP TCP 端口未被机房上游防火墙封禁。**
+   - `hop-interval` 设 **整数 `240`**（4 分钟，不要写 `"20-40"`，实测太频繁会导致 4K 拖进度条撞上路径迁移抖动 `+260ms`；也不要在通用/多人订阅里写 `"180-300"` 区间字符串，Mihomo `<= v1.19.21` 会直接报 `cannot parse 'hop-interval' as int` 校验失败）。仅在确认全部客户端为 `Mihomo >= v1.19.22` 时可按需传 `--hop-interval "180-300"`。
+   - 端口跳跃使用独立 nftables 表 `table ip vps<prefix>_hy2_hop`（以字母开头避免数字前缀触发 `nft` 语法错误，`dnat to <ip>:443` + `counter`），不污染 UFW 规则且重载不丢。**写入订阅前必须先从本机实测高端口 UDP 和 XHTTP TCP 端口未被机房上游防火墙封禁。**
 
 4. **UDP 默认缓冲、小内存保护与单栈 IPv4 避坑**
-   - `net.core.rmem_default = 2097152`、`net.core.wmem_default = 2097152`（默认 256 KB 会在高并发 UDP 突发下狂丢包）。
-   - `net.ipv4.tcp_notsent_lowat = 131072`、`net.netfilter.nf_conntrack_udp_timeout = 60`、`nf_conntrack_udp_timeout_stream = 180`、默认路由 `initcwnd 32 initrwnd 32`。
+   - 必须显式设 `net.core.rmem_max = 16777216`、`net.core.wmem_max = 16777216`、`net.core.rmem_default = 2097152`、`net.core.wmem_default = 2097152`（部分镜像默认上限仅 208 KB，会导致 HY2 缓冲区被内核静默截断而狂丢包），并在 `sysctl -p` 前前置 `modprobe nf_conntrack`。
+   - `net.ipv4.tcp_notsent_lowat = 131072`、`net.ipv4.tcp_mtu_probing = 1`、`net.netfilter.nf_conntrack_udp_timeout = 60`、`nf_conntrack_udp_timeout_stream = 180`、默认路由 `initcwnd 32 initrwnd 32`。
    - 检查 `ip -6 route`：若 VPS 无公网 IPv6，HY2 设 `outbounds.direct.mode: 4`（`fastOpen: false` 防 CDN TFO 异常），Xray 设 `domainStrategy: "UseIPv4"` + 内置缓存 DNS `["1.1.1.1", "8.8.8.8", "localhost"]`。
-   - 1 GB 及以下小鸡必须限制 `systemd-journald`（`SystemMaxUse=30M`, `RuntimeMaxUse=16M`）、HY2 加 `-l warn`、Go 服务加 `GOMEMLIMIT=256MiB`。
+   - 1 GB 及以下小鸡必须限制 `systemd-journald`（`SystemMaxUse=30M`, `RuntimeMaxUse=16M`）、HY2 加 `-l warn`、Go 服务加 `GOMEMLIMIT=256MiB`（若为 512 MB 小内存无 Swap 机器，应加 `256M zram` 并将 `--gomemlimit` 收紧至 `128MiB`）。
 
-5. **Clash 与 Shadowrocket 客户端避坑**
+5. **Clash 与 Shadowrocket 客户端避坑（含 Mihomo 版本兼容）**
+   - **Mihomo 内核版本兼容铁律（给他人分享订阅时必守）**：
+     - `hop-interval` 默认输出 **YAML 整数 `240`**（`Mihomo <= v1.19.21`，如 Clash Verge `v2.4.7` 内置内核，不支持 `"180-300"` 字符串区间）；
+     - `network: xhttp` 直到 **`Mihomo v1.19.22`** 才新增支持。因此 `render_stack.py` **默认仅在 Clash 订阅输出 `HY2` + `VLESS Vision REALITY` 双节点**（服务端 `2053/tcp` XHTTP 与 Shadowrocket 三节点照常保留），确保 `Mihomo v1.19.9 ~ v1.19.21` 与最新版均可零报错导入；若确认全部 Clash 客户端均已升级 `>= v1.19.22`，再加 `--clash-include-xhttp` 输出三节点 Clash 订阅。
+     - `reality-opts.support-x25519mlkem768: true` 需 `Mihomo >= v1.19.9`（主流版本均支持）。详情见 [references/clash-verge-local.md](./references/clash-verge-local.md)。
    - Clash 设 `find-process-mode: off`（无 `PROCESS-NAME` 规则时，macOS 上 `strict` 会让每个并发连接都扫内核进程表）、`fake-ip` 模式下**不挂冗余 `sniffer`**、**不加客户端 `tfo: true`**（防家庭/企业路由丢 SYN）。
    - 防 DNS 泄露铁律：`respect-rules: true` + `enhanced-mode: fake-ip` + `cache-algorithm: arc` + 国内 DoH（`223.5.5.5` / `1.12.12.12`）给 `proxy-server-nameserver` / `direct-nameserver` / `nameserver-policy(geosite:private,cn,apple-cn)` + 海外 DoH（`1.1.1.1` / `8.8.8.8`）给默认 `nameserver` + `GEOIP,CN,DIRECT,no-resolve`。
    - 拦截常见绕海超时埋点（`mmstat.com`、`browser.events.data.microsoft.com`），把用户所有自建 VPS IP 加入 `DIRECT` 规则防套娃回环。
@@ -98,6 +102,7 @@ description: >-
      --sni "<实测最优SNI，如 www.kernel.org>" \
      --direct-ips "<逗号分隔的自有其他VPS IP，可选>"
    ```
+   *(默认生成兼容 Mihomo `v1.19.9+` / Clash Verge `v2.4.7+` 的 Clash 订阅：`hop-interval: 240` + HY2/Vision 双节点；如所有 Clash 客户端均已升级 `Mihomo >= v1.19.22`，可追加 `--clash-include-xhttp` 开启 Clash 侧 XHTTP 兜底节点。)*
    脚本会幂等生成并部署全部配置（若已存在 `/etc/<prefix>vps/secrets.json` 则复用旧密钥与订阅路径，支持无痛升级不换订阅链接）：
    - `/etc/sysctl.d/99-zz-<prefix>vps.conf` + `/etc/systemd/journald.conf.d/<prefix>-limit.conf`
    - `/etc/<prefix>vps/{secrets.json,hy.yaml,xray.json,hy2-hop.nft,links}`
@@ -117,6 +122,6 @@ description: >-
 3. **零丢包与跳端口核验**：
    - `tc -s qdisc show dev <iface>` 确认为 `fq limit 20000p flow_limit 4096p`，**无 `maxrate`**，`dropped 0`；
    - 压测前后 `nstat -az UdpRcvbufErrors UdpSndbufErrors` 增量为 **`0`**；
-   - `nft list table ip <prefix>_hop` 命中计数器 `packets > 0`；
+   - `nft list table ip vps<prefix>_hy2_hop` 命中计数器 `packets > 0`；
    - `mmstat.com` 本地毫秒级拦截，`www.baidu.com` 国内直连。
 4. **本地 Clash Verge 与浏览器指导**：按 [references/clash-verge-local.md](./references/clash-verge-local.md) 检查用户本机 Clash Verge TUN/系统代理与全局 `Script.js`，并把 3 条订阅链接（Clash / Shadowrocket 节点 / Shadowrocket `.conf`）整理交付给用户。

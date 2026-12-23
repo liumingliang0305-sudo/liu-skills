@@ -25,14 +25,15 @@ import uuid
 from pathlib import Path
 
 
-def detect_default_route() -> tuple[str, str, bool]:
-    """Return (iface, gateway, onlink) from `ip route show default`."""
+def detect_default_route() -> tuple[str, str, bool, str]:
+    """Return (iface, gateway, onlink, proto) from `ip route show default`."""
     out = subprocess.check_output(["ip", "route", "show", "default"], text=True).strip()
     first = out.splitlines()[0].split()
     gw = first[first.index("via") + 1] if "via" in first else ""
     iface = first[first.index("dev") + 1] if "dev" in first else "eth0"
     onlink = "onlink" in first
-    return iface, gw, onlink
+    proto = first[first.index("proto") + 1] if "proto" in first else ""
+    return iface, gw, onlink, proto
 
 
 def has_global_ipv6() -> bool:
@@ -63,7 +64,8 @@ def main() -> None:
     parser.add_argument("--xhttp-port", type=int, default=2053, help="TCP port for VLESS XHTTP REALITY")
     parser.add_argument("--sub-port", type=int, default=8443, help="HTTPS port for Nginx subscription vhost")
     parser.add_argument("--hop-range", default="20000-39999", help="UDP port-hopping range (empty to disable)")
-    parser.add_argument("--hop-interval", default="180-300", help="Mihomo hop-interval in seconds")
+    parser.add_argument("--hop-interval", default="240", help="Mihomo hop-interval in seconds (int for <=v1.19.21 compat; range like '180-300' needs >=v1.19.22)")
+    parser.add_argument("--clash-include-xhttp", action="store_true", help="Include XHTTP node in Clash YAML (requires Mihomo >= v1.19.22; omitted by default for <=v1.19.21 compat)")
     parser.add_argument("--direct-ips", default="", help="Comma-separated extra own VPS IPs to route DIRECT")
     parser.add_argument("--brutal-up", default="", help="Optional client Brutal up Mbps (omit for pure BBR)")
     parser.add_argument("--brutal-down", default="", help="Optional client Brutal down Mbps (omit for pure BBR)")
@@ -83,14 +85,12 @@ def main() -> None:
     sni = args.sni.strip()
     cert_dir = args.cert_dir.strip() or f"/etc/letsencrypt/live/{server_host}"
 
-    if args.iface and args.gateway:
-        iface, gw, onlink = args.iface, args.gateway, False
-    elif is_live:
-        auto_iface, auto_gw, onlink = detect_default_route()
+    if is_live:
+        auto_iface, auto_gw, onlink, proto = detect_default_route()
         iface = args.iface or auto_iface
         gw = args.gateway or auto_gw
     else:
-        iface, gw, onlink = args.iface or "eth0", args.gateway or "192.0.2.1", True
+        iface, gw, onlink, proto = args.iface or "eth0", args.gateway or "192.0.2.1", True, "static"
 
     if args.ipv4_only == "auto":
         ipv4_only = (not has_global_ipv6()) if is_live else True
@@ -125,8 +125,13 @@ def main() -> None:
         xray_bin = shutil.which("xray") or "/usr/local/bin/xray"
         if is_live and Path(xray_bin).exists():
             keys = subprocess.check_output([xray_bin, "x25519"], text=True).strip().splitlines()
-            priv = keys[0].split(": ", 1)[1].strip()
-            pub = keys[1].split(": ", 1)[1].strip()
+            kv = {}
+            for line in keys:
+                if ":" in line:
+                    k, val = line.split(":", 1)
+                    kv[k.strip().lower().replace(" ", "")] = val.strip()
+            priv = kv.get("privatekey") or keys[0].split(":", 1)[1].strip()
+            pub = kv.get("publickey") or kv.get("password") or keys[1].split(":", 1)[1].strip()
         else:
             priv = "DRYRUN_PRIVATE_KEY_PLACEHOLDER_43CHARS_AAAA"
             pub = "DRYRUN_PUBLIC_KEY_PLACEHOLDER_43CHARS_BBBBB"
@@ -297,15 +302,22 @@ masquerade:
     sysctl_conf = f"""# {name} low-latency & UDP/QUIC zero-drop overrides
 net.core.default_qdisc = fq
 net.ipv4.tcp_congestion_control = bbr
+net.core.rmem_max = 16777216
+net.core.wmem_max = 16777216
 net.core.rmem_default = 2097152
 net.core.wmem_default = 2097152
+net.ipv4.tcp_rmem = 4096 131072 16777216
+net.ipv4.tcp_wmem = 4096 16384 16777216
+net.core.netdev_max_backlog = 8192
 net.ipv4.tcp_notsent_lowat = 131072
+net.ipv4.tcp_mtu_probing = 1
 net.ipv4.udp_rmem_min = 16384
 net.ipv4.udp_wmem_min = 16384
 net.netfilter.nf_conntrack_udp_timeout = 60
 net.netfilter.nf_conntrack_udp_timeout_stream = 180
 """
     write_owned(root / f"etc/sysctl.d/99-zz-{prefix}vps.conf", sysctl_conf, 0o644, own_uid, own_gid)
+    write_owned(root / f"etc/modules-load.d/{prefix}-conntrack.conf", "nf_conntrack\n", 0o644, own_uid, own_gid)
 
     journald_conf = """[Journal]
 SystemMaxUse=30M
@@ -322,7 +334,8 @@ MaxRetentionSec=7day
 
     nft_lines = ""
     if args.hop_range:
-        nft_conf = f"""table ip {prefix}_hy2_hop {{
+        nft_table = f"vps{prefix}_hy2_hop"
+        nft_conf = f"""table ip {nft_table} {{
     chain prerouting {{
         type nat hook prerouting priority dstnat; policy accept;
         iifname "{iface}" ip daddr {ip} udp dport {args.hop_range} counter dnat to {ip}:443
@@ -331,18 +344,20 @@ MaxRetentionSec=7day
 """
         write_owned(etc_dir / "hy2-hop.nft", nft_conf, 0o600, own_uid, own_gid)
         nft_lines = (
-            f"nft delete table ip {prefix}_hy2_hop 2>/dev/null || true\n"
+            f"nft delete table ip {nft_table} 2>/dev/null || true\n"
             f"nft -f /etc/{prefix}vps/hy2-hop.nft\n"
         )
 
+    proto_flag = f" proto {proto}" if proto else ""
     onlink_flag = " onlink" if onlink else ""
     route_cmd = (
-        f"ip route change default via {gw} dev {iface}{onlink_flag} initcwnd 32 initrwnd 32 || true"
+        f"ip route replace default via {gw} dev {iface}{proto_flag}{onlink_flag} initcwnd 32 initrwnd 32 || true"
         if gw
         else "# default gateway not set"
     )
     net_tune_sh = f"""#!/bin/bash
 set -euo pipefail
+modprobe nf_conntrack 2>/dev/null || true
 sysctl -p /etc/sysctl.d/99-zz-{prefix}vps.conf >/dev/null
 tc qdisc del dev {iface} root 2>/dev/null || true
 tc qdisc add dev {iface} root fq limit 20000 flow_limit 4096
@@ -524,9 +539,36 @@ WantedBy=timers.target
 
     clash_hy_extra = ""
     if args.hop_range:
-        clash_hy_extra += f'    ports: "{args.hop_range}"\n    hop-interval: "{args.hop_interval}"\n'
+        hop_val = args.hop_interval if args.hop_interval.isdigit() else f'"{args.hop_interval}"'
+        clash_hy_extra += f'    ports: "{args.hop_range}"\n    hop-interval: {hop_val}\n'
     if use_brutal:
         clash_hy_extra += f'    up: "{args.brutal_up}"\n    down: "{args.brutal_down}"\n'
+
+    clash_xhttp_proxy = ""
+    clash_xhttp_member = ""
+    if args.clash_include_xhttp:
+        clash_xhttp_proxy = f"""  - name: "{xname}"
+    type: vless
+    server: {server_host}
+    port: {args.xhttp_port}
+    uuid: "{v['uid']}"
+    tls: true
+    udp: true
+    network: xhttp
+    servername: {sni}
+    client-fingerprint: chrome
+    alpn: [h2]
+    packet-encoding: xudp
+    reality-opts:
+      support-x25519mlkem768: true
+      public-key: "{v['pub']}"
+      short-id: "{v['sid']}"
+    xhttp-opts:
+      host: {sni}
+      mode: stream-one
+      path: "{v['path']}"
+"""
+        clash_xhttp_member = f'      - "{xname}"\n'
 
     vps_direct_clash = "\n".join(f"  - IP-CIDR,{addr}/32,DIRECT,no-resolve" for addr in direct_ips)
     vps_direct_sr = "\n".join(f"IP-CIDR,{addr}/32,DIRECT,no-resolve" for addr in direct_ips)
@@ -614,27 +656,7 @@ proxies:
       support-x25519mlkem768: true
       public-key: "{v['pub']}"
       short-id: "{v['sid']}"
-  - name: "{xname}"
-    type: vless
-    server: {server_host}
-    port: {args.xhttp_port}
-    uuid: "{v['uid']}"
-    tls: true
-    udp: true
-    network: xhttp
-    servername: {sni}
-    client-fingerprint: chrome
-    alpn: [h2]
-    packet-encoding: xudp
-    reality-opts:
-      support-x25519mlkem768: true
-      public-key: "{v['pub']}"
-      short-id: "{v['sid']}"
-    xhttp-opts:
-      host: {sni}
-      mode: stream-one
-      path: "{v['path']}"
-
+{clash_xhttp_proxy}
 proxy-groups:
   - name: {name}
     type: select
@@ -642,8 +664,7 @@ proxy-groups:
       - 故障转移
       - "{hname}"
       - "{vname}"
-      - "{xname}"
-  - name: 故障转移
+{clash_xhttp_member}  - name: 故障转移
     type: fallback
     url: https://www.gstatic.com/generate_204
     expected-status: 204
@@ -653,7 +674,7 @@ proxy-groups:
     proxies:
       - "{hname}"
       - "{vname}"
-      - "{xname}"
+{clash_xhttp_member}
 
 rules:
   - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
@@ -706,11 +727,20 @@ FINAL,{name}故障转移
 """
     write_owned(sub_dir / "shadow.conf", shadow_conf, 0o640, own_uid, www_gid)
 
-    # 8. Nginx HTTP/2 + gzip subscription vhost
+    # 8. Nginx HTTP/2 + gzip subscription vhost (Nginx <1.25 vs >=1.25 compatible)
+    nginx_listen = f"listen {ip}:{args.sub_port} ssl http2;"
+    nginx_http2_line = ""
+    if is_live and shutil.which("nginx"):
+        ver_out = subprocess.run(["nginx", "-v"], capture_output=True, text=True)
+        ver_str = (ver_out.stderr or ver_out.stdout or "").strip()
+        if "/" in ver_str:
+            parts = ver_str.split("/", 1)[1].split()[0].split(".")
+            if len(parts) >= 2 and (int(parts[0]), int(parts[1])) >= (1, 25):
+                nginx_listen = f"listen {ip}:{args.sub_port} ssl;"
+                nginx_http2_line = "\n  http2 on;"
     title_b64 = base64.b64encode(name.encode()).decode()
     nginx_conf = f"""server {{
-  listen {ip}:{args.sub_port} ssl;
-  http2 on;
+  {nginx_listen}{nginx_http2_line}
   server_name {server_host};
   ssl_certificate {cert_dir}/fullchain.pem;
   ssl_certificate_key {cert_dir}/privkey.pem;
